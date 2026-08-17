@@ -20,6 +20,9 @@ public class Order {
     @GeneratedValue(strategy = GenerationType.AUTO)
     private long id;
     private String orderNumber;
-    @OneToMany(cascade = CascadeType.ALL)
+    // Without an explicit @JoinColumn, Hibernate would create a separate join
+    // table for what is a simple parent/child relationship.
+    @OneToMany(cascade = CascadeType.ALL, orphanRemoval = true)
+    @JoinColumn(name = "order_id")
     private List<OrderLineItems> orderLineItemsList;
 }
