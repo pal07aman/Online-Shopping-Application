@@ -13,6 +13,7 @@ postgres-order/
 postgres-inventory/
 mysql_keycloak_data/
 grafana/grafana.db
+grafana/alerting/
 grafana/csv/
 grafana/png/
 grafana/plugins/
