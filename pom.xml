@@ -23,9 +23,16 @@
 		<module>notification-service</module>
 	</modules>
     <properties>
-<!--		<java.version>17</java.version>-->
+		<java.version>17</java.version>
 		<maven.compiler.source>17</maven.compiler.source>
 		<maven.compiler.target>17</maven.compiler.target>
+		<!-- Spring Boot 3.0.5 manages Lombok 1.18.26, whose annotation processor
+		     silently no-ops on JDK 22+ (every @Data/@Builder/@Slf4j member then
+		     fails to compile). Override it so the build works on modern JDKs too. -->
+		<lombok.version>1.18.38</lombok.version>
+		<!-- Container image architecture. Override with -Djib.platform.architecture=amd64
+		     when building images for an x86 host or registry. -->
+		<jib.platform.architecture>arm64</jib.platform.architecture>
 		<spring-cloud.version>2022.0.1</spring-cloud.version>
 		<testcontainers.version>1.17.6</testcontainers.version>
 	</properties>
@@ -70,6 +77,23 @@
 			</resource>
 		</resources>
 		<plugins>
+			<!-- JDK 23+ no longer runs annotation processors discovered on the
+			     classpath (implicit annotation processing is disabled by default),
+			     which makes Lombok silently generate nothing. Declaring the
+			     processor path explicitly keeps the build working on every JDK. -->
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-compiler-plugin</artifactId>
+				<configuration>
+					<annotationProcessorPaths>
+						<path>
+							<groupId>org.projectlombok</groupId>
+							<artifactId>lombok</artifactId>
+							<version>${lombok.version}</version>
+						</path>
+					</annotationProcessorPaths>
+				</configuration>
+			</plugin>
 			<plugin>
 				<groupId>org.springframework.boot</groupId>
 				<artifactId>spring-boot-maven-plugin</artifactId>
@@ -85,13 +109,26 @@
 			<plugin>
 				<groupId>com.google.cloud.tools</groupId>
 				<artifactId>jib-maven-plugin</artifactId>
-				<version>3.2.1</version>
+				<!-- 3.2.1 cannot parse OCI image indexes
+				     ("Unknown mediaType: application/vnd.oci.image.index.v1+json"),
+				     which current eclipse-temurin base images publish. -->
+				<version>3.4.4</version>
 				<configuration>
 					<from>
-						<image>eclipse-temurin:17.0.4.1_1-jre</image>
+						<image>eclipse-temurin:17-jre</image>
+						<platforms>
+							<platform>
+								<architecture>${jib.platform.architecture}</architecture>
+								<os>linux</os>
+							</platform>
+						</platforms>
 					</from>
+					<!-- Plain "apal/<artifact>" so the built image name matches what
+					     docker-compose.yml references. Prefixing it with
+					     registry.hub.docker.com/ tags the image literally under that
+					     host, which does not resolve to the same local name. -->
 					<to>
-						<image>registry.hub.docker.com/apal/${project.artifactId}</image>
+						<image>apal/${project.artifactId}</image>
 					</to>
 				</configuration>
 				<executions>

@@ -1,0 +1,44 @@
+# ── Maven ─────────────────────────────────────────────────────────────
+target/
+!.mvn/wrapper/maven-wrapper.jar
+!**/src/main/**/target/
+!**/src/test/**/target/
+.mvn/timing.properties
+.mvn/wrapper/maven-wrapper.jar
+
+# ── Runtime state: container volumes bind-mounted by docker-compose ───
+# These are databases, not source. They must never be committed.
+mongo-data/
+postgres-order/
+postgres-inventory/
+mysql_keycloak_data/
+grafana/grafana.db
+grafana/csv/
+grafana/png/
+grafana/plugins/
+
+# ── Local secrets ────────────────────────────────────────────────────
+.env
+.env.local
+*.local.properties
+
+# ── IDEs ─────────────────────────────────────────────────────────────
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+.settings/
+.project
+.classpath
+nbproject/private/
+build/
+!**/src/main/**/build/
+!**/src/test/**/build/
+
+# ── OS ───────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+
+# ── Logs ─────────────────────────────────────────────────────────────
+*.log
