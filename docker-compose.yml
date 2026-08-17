@@ -1,213 +1,254 @@
----
-version: '3.7'
 services:
-  ## MySQL Docker Compose Config
+  ## ─────────────────────────── Databases ───────────────────────────
   postgres-order:
     container_name: postgres-order
-    image: postgres
+    image: postgres:16-alpine
     environment:
       POSTGRES_DB: order-service
       POSTGRES_USER: ptechie
       POSTGRES_PASSWORD: password
-      PGDATA: /data/postgres
     volumes:
-      - ./postgres-order:/data/postgres
-    expose:
-      - "5431"
+      - postgres-order-data:/var/lib/postgresql/data
+    # Host 5431 -> container 5432. The container keeps the default port so the
+    # image's own healthcheck/tooling works; only the host mapping is unusual.
     ports:
-      - "5431:5431"
-    command: -p 5431
-    restart: always
+      - "5431:5432"
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U ptechie -d order-service" ]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
 
   postgres-inventory:
     container_name: postgres-inventory
-    image: postgres
+    image: postgres:16-alpine
     environment:
       POSTGRES_DB: inventory-service
       POSTGRES_USER: ptechie
       POSTGRES_PASSWORD: password
-      PGDATA: /data/postgres
     volumes:
-      - ./postgres-inventory:/data/postgres
+      - postgres-inventory-data:/var/lib/postgresql/data
     ports:
       - "5432:5432"
-    restart: always
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U ptechie -d inventory-service" ]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
 
-  ## Mongo Docker Compose Config
   mongo:
     container_name: mongo
-    image: mongo:4.4.14-rc0-focal
-    restart: always
+    image: mongo:7
     ports:
       - "27017:27017"
-    expose:
-      - "27017"
     volumes:
-      - ./mongo-data:/data/db
+      - mongo-data:/data/db
+    healthcheck:
+      test: [ "CMD-SHELL", "mongosh --quiet --eval 'db.adminCommand(\"ping\").ok' || exit 1" ]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
 
-  ## Keycloak Config with Mysql database
-  keycloak-mysql:
-    container_name: keycloak-mysql
-    image: mysql:5.7
-    volumes:
-      - ./mysql_keycloak_data:/var/lib/mysql
-    environment:
-      MYSQL_ROOT_PASSWORD: root
-      MYSQL_DATABASE: keycloak
-      MYSQL_USER: keycloak
-      MYSQL_PASSWORD: password
-
+  ## ─────────────────────────── Auth ────────────────────────────────
+  # start-dev uses Keycloak's built-in dev database, so no external DB is
+  # needed. The realm in ./realms is imported on first boot.
   keycloak:
     container_name: keycloak
-    image: quay.io/keycloak/keycloak:18.0.0
+    image: quay.io/keycloak/keycloak:24.0
     command: [ "start-dev", "--import-realm" ]
     environment:
-      DB_VENDOR: MYSQL
-      DB_ADDR: mysql
-      DB_DATABASE: keycloak
-      DB_USER: keycloak
-      DB_PASSWORD: password
       KEYCLOAK_ADMIN: admin
       KEYCLOAK_ADMIN_PASSWORD: admin
+      KC_HEALTH_ENABLED: "true"
+      # Pin the public URL so the "iss" claim is always http://localhost:8080/...
+      # regardless of whether the token was requested from the host or from
+      # another container. Without this, tokens fetched from the host carry
+      # iss=localhost while the gateway would expect iss=keycloak, and every
+      # request fails validation.
+      KC_HOSTNAME_URL: http://localhost:8080
+      KC_HOSTNAME_STRICT: "false"
+      KC_HOSTNAME_STRICT_HTTPS: "false"
     ports:
       - "8080:8080"
     volumes:
       - ./realms/:/opt/keycloak/data/import/
-    depends_on:
-      - keycloak-mysql
+    healthcheck:
+      test: [ "CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/8080 || exit 1" ]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+    restart: unless-stopped
 
+  ## ─────────────────────────── Messaging ───────────────────────────
   zookeeper:
-    image: confluentinc/cp-zookeeper:7.0.1
     container_name: zookeeper
+    image: confluentinc/cp-zookeeper:7.6.1
     ports:
       - "2181:2181"
     environment:
       ZOOKEEPER_CLIENT_PORT: 2181
       ZOOKEEPER_TICK_TIME: 2000
+    healthcheck:
+      # "srvr" rather than "ruok": only srvr is in this image's default
+      # 4-letter-word allowlist, so ruok returns nothing and never goes healthy.
+      test: [ "CMD-SHELL", "echo srvr | nc -w 2 localhost 2181 | grep -q Mode" ]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
 
   broker:
-    image: confluentinc/cp-kafka:7.0.1
     container_name: broker
+    image: confluentinc/cp-kafka:7.6.1
     ports:
       - "9092:9092"
     depends_on:
-      - zookeeper
+      zookeeper:
+        condition: service_healthy
     environment:
       KAFKA_BROKER_ID: 1
       KAFKA_ZOOKEEPER_CONNECT: 'zookeeper:2181'
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_INTERNAL:PLAINTEXT
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,PLAINTEXT_INTERNAL://0.0.0.0:29092
+      # 9092 is how the host reaches the broker; 29092 is how other containers do.
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092,PLAINTEXT_INTERNAL://broker:29092
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT_INTERNAL
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    healthcheck:
+      test: [ "CMD-SHELL", "kafka-broker-api-versions --bootstrap-server localhost:29092 >/dev/null 2>&1" ]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+    restart: unless-stopped
 
-  ## Zipkin
+  ## ─────────────────────────── Observability ───────────────────────
   zipkin:
-    image: openzipkin/zipkin
     container_name: zipkin
+    image: openzipkin/zipkin
     ports:
       - "9411:9411"
+    restart: unless-stopped
 
-  ## Eureka Server
+  prometheus:
+    container_name: prometheus
+    image: prom/prometheus:v2.52.0
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    restart: unless-stopped
+
+  grafana:
+    container_name: grafana
+    image: grafana/grafana-oss:10.4.3
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./grafana:/var/lib/grafana
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=password
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+  ## ─────────────────────────── Platform ────────────────────────────
   discovery-server:
-    image: apal/discoveryserver:latest
     container_name: discovery-server
+    image: apal/discoveryserver:latest
     ports:
       - "8761:8761"
     environment:
       - SPRING_PROFILES_ACTIVE=docker
+    healthcheck:
+      test: [ "CMD-SHELL", "wget -qO- http://localhost:8761/actuator/health | grep -q UP" ]
+      interval: 10s
+      timeout: 5s
+      retries: 20
     depends_on:
       - zipkin
+    restart: unless-stopped
 
   api-gateway:
-    image: apal/api-gateway:latest
     container_name: api-gateway
+    image: apal/api-gateway:latest
     ports:
       - "8181:8080"
-    expose:
-      - "8181"
     environment:
       - SPRING_PROFILES_ACTIVE=docker
-      - LOGGING_LEVEL_ORG_SPRINGFRAMEWORK_SECURITY= TRACE
     depends_on:
-      - zipkin
-      - discovery-server
-      - keycloak
+      discovery-server:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      zipkin:
+        condition: service_started
+    restart: unless-stopped
 
-  ## Product-Service Docker Compose Config
+  ## ─────────────────────────── Services ────────────────────────────
   product-service:
     container_name: product-service
     image: apal/product-service:latest
     environment:
       - SPRING_PROFILES_ACTIVE=docker
-    depends_on: # product-service depends on these services, if any of these are not working then product service will not work as well
-      - mongo
-      - discovery-server
-      - api-gateway
+    depends_on:
+      mongo:
+        condition: service_healthy
+      discovery-server:
+        condition: service_healthy
+    restart: unless-stopped
 
-  ## Order-Service Docker Compose Config
   order-service:
     container_name: order-service
     image: apal/order-service:latest
     environment:
       - SPRING_PROFILES_ACTIVE=docker
-      - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres-order:5431/order-service
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres-order:5432/order-service
+      - SPRING_DATASOURCE_USERNAME=ptechie
+      - SPRING_DATASOURCE_PASSWORD=password
     depends_on:
-      - postgres-order
-      - broker
-      - zipkin
-      - discovery-server
-      - api-gateway
+      postgres-order:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+      discovery-server:
+        condition: service_healthy
+    restart: unless-stopped
 
-  ## Inventory-Service Docker Compose Config
   inventory-service:
     container_name: inventory-service
     image: apal/inventory-service:latest
     environment:
       - SPRING_PROFILES_ACTIVE=docker
       - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres-inventory:5432/inventory-service
+      - SPRING_DATASOURCE_USERNAME=ptechie
+      - SPRING_DATASOURCE_PASSWORD=password
     depends_on:
-      - postgres-inventory
-      - discovery-server
-      - api-gateway
+      postgres-inventory:
+        condition: service_healthy
+      discovery-server:
+        condition: service_healthy
+    restart: unless-stopped
 
-  ## Notification-Service Docker Compose Config
   notification-service:
     container_name: notification-service
     image: apal/notification-service:latest
     environment:
       - SPRING_PROFILES_ACTIVE=docker
     depends_on:
-      - zipkin
-      - broker
-      - discovery-server
-      - api-gateway
+      broker:
+        condition: service_healthy
+      discovery-server:
+        condition: service_healthy
+    restart: unless-stopped
 
-  ## Prometheus
-  prometheus:
-    image: prom/prometheus:v2.37.1
-    container_name: prometheus
-    restart: always
-    ports:
-      - "9090:9090"
-    volumes:
-      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
-    depends_on:
-      - product-service
-      - inventory-service
-      - order-service
-      - notification-service
-
-  grafana:
-    image: grafana/grafana-oss:8.5.2
-    container_name: grafana
-    restart: always
-    ports:
-      - "3000:3000"
-    links:
-      - prometheus:prometheus
-    volumes:
-      - ./grafana:/var/lib/grafana
-    environment:
-      - GF_SECURITY_ADMIN_USER=admin
-      - GF_SECURITY_ADMIN_PASSWORD=password
+volumes:
+  mongo-data:
+  postgres-order-data:
+  postgres-inventory-data:
