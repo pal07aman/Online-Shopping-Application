@@ -9,7 +9,9 @@ import lombok.Setter;
 import java.util.List;
 
 @Entity
-@Table(name="t_orders")
+// orderNumber doubles as the idempotency key, so the database enforces
+// at-most-once persistence even if the application check races.
+@Table(name="t_orders", uniqueConstraints = @UniqueConstraint(name = "uk_order_number", columnNames = "orderNumber"))
 @Getter
 @Setter
 @NoArgsConstructor
