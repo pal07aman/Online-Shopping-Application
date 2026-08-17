@@ -70,10 +70,15 @@
 	</dependencyManagement>
 
 	<build>
+		<!-- Resource filtering is deliberately off. Nothing here uses Maven
+		     placeholders, but the properties files are full of Spring ones
+		     (${EUREKA_PASSWORD:password}, ${spring.application.name:}). Filtering
+		     makes Maven try to resolve those at build time, which risks silently
+		     emptying a credential or mangling a log pattern. -->
 		<resources>
 			<resource>
 				<directory>src/main/resources</directory>
-				<filtering>true</filtering>
+				<filtering>false</filtering>
 			</resource>
 		</resources>
 		<plugins>

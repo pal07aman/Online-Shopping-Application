@@ -5,8 +5,8 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: order-service
-      POSTGRES_USER: ptechie
-      POSTGRES_PASSWORD: password
+      POSTGRES_USER: ${POSTGRES_USER:-ptechie}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
     volumes:
       - postgres-order-data:/var/lib/postgresql/data
     # Host 5431 -> container 5432. The container keeps the default port so the
@@ -14,7 +14,7 @@ services:
     ports:
       - "5431:5432"
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U ptechie -d order-service" ]
+      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ptechie} -d order-service" ]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -25,14 +25,14 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: inventory-service
-      POSTGRES_USER: ptechie
-      POSTGRES_PASSWORD: password
+      POSTGRES_USER: ${POSTGRES_USER:-ptechie}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
     volumes:
       - postgres-inventory-data:/var/lib/postgresql/data
     ports:
       - "5432:5432"
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U ptechie -d inventory-service" ]
+      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ptechie} -d inventory-service" ]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -60,8 +60,8 @@ services:
     image: quay.io/keycloak/keycloak:24.0
     command: [ "start-dev", "--import-realm" ]
     environment:
-      KEYCLOAK_ADMIN: admin
-      KEYCLOAK_ADMIN_PASSWORD: admin
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:-admin}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
       KC_HEALTH_ENABLED: "true"
       # Pin the public URL so the "iss" claim is always http://localhost:8080/...
       # regardless of whether the token was requested from the host or from
@@ -152,8 +152,8 @@ services:
     volumes:
       - ./grafana:/var/lib/grafana
     environment:
-      - GF_SECURITY_ADMIN_USER=admin
-      - GF_SECURITY_ADMIN_PASSWORD=password
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-password}
     depends_on:
       - prometheus
     restart: unless-stopped
@@ -166,6 +166,8 @@ services:
       - "8761:8761"
     environment:
       - SPRING_PROFILES_ACTIVE=docker
+      - EUREKA_USERNAME=${EUREKA_USERNAME:-eureka}
+      - EUREKA_PASSWORD=${EUREKA_PASSWORD:-password}
     healthcheck:
       test: [ "CMD-SHELL", "wget -qO- http://localhost:8761/actuator/health | grep -q UP" ]
       interval: 10s
@@ -182,6 +184,8 @@ services:
       - "8181:8080"
     environment:
       - SPRING_PROFILES_ACTIVE=docker
+      - EUREKA_USERNAME=${EUREKA_USERNAME:-eureka}
+      - EUREKA_PASSWORD=${EUREKA_PASSWORD:-password}
     depends_on:
       discovery-server:
         condition: service_healthy
@@ -197,6 +201,8 @@ services:
     image: apal/product-service:latest
     environment:
       - SPRING_PROFILES_ACTIVE=docker
+      - EUREKA_USERNAME=${EUREKA_USERNAME:-eureka}
+      - EUREKA_PASSWORD=${EUREKA_PASSWORD:-password}
     depends_on:
       mongo:
         condition: service_healthy
@@ -209,9 +215,11 @@ services:
     image: apal/order-service:latest
     environment:
       - SPRING_PROFILES_ACTIVE=docker
+      - EUREKA_USERNAME=${EUREKA_USERNAME:-eureka}
+      - EUREKA_PASSWORD=${EUREKA_PASSWORD:-password}
       - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres-order:5432/order-service
-      - SPRING_DATASOURCE_USERNAME=ptechie
-      - SPRING_DATASOURCE_PASSWORD=password
+      - SPRING_DATASOURCE_USERNAME=${POSTGRES_USER:-ptechie}
+      - SPRING_DATASOURCE_PASSWORD=${POSTGRES_PASSWORD:-password}
     depends_on:
       postgres-order:
         condition: service_healthy
@@ -226,9 +234,11 @@ services:
     image: apal/inventory-service:latest
     environment:
       - SPRING_PROFILES_ACTIVE=docker
+      - EUREKA_USERNAME=${EUREKA_USERNAME:-eureka}
+      - EUREKA_PASSWORD=${EUREKA_PASSWORD:-password}
       - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres-inventory:5432/inventory-service
-      - SPRING_DATASOURCE_USERNAME=ptechie
-      - SPRING_DATASOURCE_PASSWORD=password
+      - SPRING_DATASOURCE_USERNAME=${POSTGRES_USER:-ptechie}
+      - SPRING_DATASOURCE_PASSWORD=${POSTGRES_PASSWORD:-password}
     depends_on:
       postgres-inventory:
         condition: service_healthy
@@ -241,6 +251,8 @@ services:
     image: apal/notification-service:latest
     environment:
       - SPRING_PROFILES_ACTIVE=docker
+      - EUREKA_USERNAME=${EUREKA_USERNAME:-eureka}
+      - EUREKA_PASSWORD=${EUREKA_PASSWORD:-password}
     depends_on:
       broker:
         condition: service_healthy
