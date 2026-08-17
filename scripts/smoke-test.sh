@@ -205,6 +205,32 @@ else
   pass "stock never went negative"
 fi
 
+# ── 8b. Idempotency: a replayed key must not take stock twice ───────────
+info "Idempotent retries (same Idempotency-Key)"
+wait_for_closed_breaker >/dev/null
+reset_stock iphone_13 100
+IDEM_KEY="smoke-$(date +%s)-$$"
+IDEM_BODY='{"orderLineItemsDtoList":[{"skuCode":"iphone_13","price":140000,"quantity":10}]}'
+
+SEQ_CODES=""
+for _ in 1 2 3 4 5; do
+  SEQ_CODES+="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$GATEWAY/api/order" "${AUTH[@]}" \
+    -H "Idempotency-Key: $IDEM_KEY" -d "$IDEM_BODY")"$'\n'
+done
+check "5 sequential replays all return 201" "5" "$(grep -c '^201$' <<<"$SEQ_CODES")"
+check "stock moved only once (100 -> 90)" "90" "$(stock_of iphone_13)"
+check "exactly one order row was written" "1" \
+  "$(docker exec postgres-order psql -U ptechie -d order-service -t -A \
+      -c "SELECT count(*) FROM t_orders WHERE order_number='$IDEM_KEY';" 2>/dev/null | tr -d '[:space:]')"
+
+# The harder case: concurrent replays race the reservation's unique constraint.
+reset_stock iphone_13 100
+RACE_KEY="smoke-race-$(date +%s)-$$"
+RACE_CODES=$(seq 1 10 | xargs -P 10 -I{} curl -s -o /dev/null -w '%{http_code}\n' \
+  -X POST "$GATEWAY/api/order" "${AUTH[@]}" -H "Idempotency-Key: $RACE_KEY" -d "$IDEM_BODY")
+check "10 concurrent replays all return 201" "10" "$(grep -c '^201$' <<<"$RACE_CODES")"
+check "concurrent replays moved stock only once" "90" "$(stock_of iphone_13)"
+
 # ── 9. Kafka -> notification-service ────────────────────────────────────
 info "Event-driven notification"
 sleep 3

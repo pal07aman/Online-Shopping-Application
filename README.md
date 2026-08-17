@@ -54,6 +54,7 @@ A microservices-based e-commerce backend built with **Spring Boot 3** and **Spri
 - **Atomic stock reservation** — `POST /api/inventory/reserve` checks and decrements stock in one transaction, locking the affected rows with `SELECT ... FOR UPDATE` (always in sorted SKU order, so concurrent reservations cannot deadlock). Reservations are all-or-nothing. If the order fails to persist afterwards, `order-service` calls the compensating `/api/inventory/release`. Verified: 20 simultaneous orders of 10 units against 100 in stock yield exactly 10 × `201`, 10 × `409`, and a final quantity of exactly 0 — no overselling.
 - **Resilience** — order placement is wrapped in Resilience4j `@CircuitBreaker`, `@TimeLimiter` (3s), and `@Retry` (3 attempts). `inventory-service` deliberately sleeps 1s on the read-only `GET /api/inventory` endpoint to make the behaviour observable; the order path is not delayed. Business outcomes (out of stock) are excluded via `ignoreExceptions` so they don't trip the breaker, and the fallback returns `503`, never a success status.
 - **Input validation** — Bean Validation on the request DTOs, with a `@RestControllerAdvice` turning constraint violations into `400` responses that name the offending fields.
+- **Idempotent retries** — `POST /api/order` accepts an `Idempotency-Key` header, used as both the order number and the reservation key. Replaying a key returns the original outcome without taking stock or writing an order twice; unique constraints on both `t_orders.order_number` and `t_reservation.reservation_key` make the database, not the application, the guarantee. Verified: 10 concurrent requests sharing one key yield 10 × `201`, one decrement, one order row.
 - **Event-driven messaging** — a successful order publishes an `OrderPlacedEvent` to Kafka, consumed by `notification-service`. Cross-service type mapping is handled by `spring.json.type.mapping`.
 - **Distributed tracing** — Micrometer Tracing + Brave export spans to Zipkin, including a manual `InventoryServiceLookUp` span.
 - **Metrics** — each service exposes `/actuator/prometheus`; Prometheus scrapes and Grafana visualises.
@@ -93,13 +94,23 @@ docker compose ps
 ./scripts/smoke-test.sh
 ```
 
-Expected result: **33 passed, 0 failed**.
+Expected result: **38 passed, 0 failed**.
 
 First boot takes a couple of minutes — Compose health gates hold each service back until its dependencies are actually ready.
 
-`smoke-test.sh` runs 33 assertions across the whole system: Keycloak token issuance, gateway authentication, the product catalogue, input validation, atomic stock reservation, concurrent ordering without overselling, the Kafka event reaching `notification-service`, Prometheus targets, Zipkin cross-service traces, and circuit-breaker fallback. It is idempotent — it resets stock as it goes, so it can be run repeatedly.
+`smoke-test.sh` runs 38 assertions across the whole system: Keycloak token issuance, gateway authentication, the product catalogue, input validation, atomic stock reservation, concurrent ordering without overselling, idempotent retries, the Kafka event reaching `notification-service`, Prometheus targets, Zipkin cross-service traces, and circuit-breaker fallback. It is idempotent — it resets stock as it goes, so it can be run repeatedly.
 
 Pass `--quick` to skip the resilience section, which stops and restarts `inventory-service` and adds about a minute.
+
+### Configuration
+
+Every credential has a working local-development default, so the quick start needs no setup. To override any of them, copy [`.env.example`](.env.example) to `.env` — Compose reads it automatically, and `.env` is gitignored.
+
+```bash
+cp .env.example .env
+```
+
+The defaults are intentionally weak and are committed on purpose. Nothing in this repository is a secret; set real values before running it anywhere but your own machine.
 
 ### Endpoints
 
@@ -167,6 +178,20 @@ curl -X POST http://localhost:8181/api/order \
   -d '{"orderLineItemsDtoList":[{"skuCode":"iphone_14","price":140000,"quantity":1}]}'
 ```
 
+**Retry the same order safely** — pass an `Idempotency-Key`. Replaying it returns the original outcome instead of placing a second order or taking stock twice.
+
+```bash
+KEY=$(uuidgen)
+for i in 1 2 3; do
+  curl -s -X POST http://localhost:8181/api/order \
+    -H "Authorization: Bearer $TOKEN" \
+    -H "Idempotency-Key: $KEY" \
+    -H 'Content-Type: application/json' \
+    -d '{"orderLineItemsDtoList":[{"skuCode":"iphone_13","price":140000,"quantity":10}]}'
+done
+# three 201s, but stock drops by 10 once and exactly one order row is written
+```
+
 ---
 
 ## Running locally (without containerising the services)
@@ -225,7 +250,7 @@ mvn clean package -DskipTests -Djib.platform.architecture=amd64
 
 Deliberate simplifications and work still outstanding:
 
-- **`@Retry` wraps a non-idempotent write.** If a reservation succeeds but the response is lost or the 3s time limiter fires, the retry reserves stock a second time. The compensating release only covers a failed *save*, not a lost *response*. Fixing this properly needs a client-supplied idempotency key that `inventory-service` deduplicates on.
+- **Eureka clients do not always recover from eviction.** If an instance's lease expires, the client can keep renewing a lease the server has forgotten (`Not Found (Renew)`) instead of re-registering, because it fails to parse the 404 body. The service then looks healthy while every call through the gateway returns `503`. `scripts/demo-reset.sh` detects this and restarts the affected containers.
 - **`inventory-service` sleeps 1s** on the read-only `GET /api/inventory` endpoint on purpose, to make circuit-breaker behaviour observable. The order path is unaffected.
 - **`GET /api/product` is unpaginated** and returns the entire catalogue.
 - **No authorization below the gateway.** The downstream services have no Spring Security, so anyone with network access to them bypasses JWT entirely. Compose also publishes every database port to the host.

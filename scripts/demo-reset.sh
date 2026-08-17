@@ -3,8 +3,8 @@
 # Pre-flight for a live demo. Run this immediately before presenting, and again
 # between runs of any destructive step.
 #
-# It restores stock and — importantly — drives the circuit breaker back to
-# CLOSED. A breaker left OPEN or HALF_OPEN by an earlier resilience demo rejects
+# It repairs Eureka registrations, restores stock, and drives the circuit breaker
+# back to CLOSED. A breaker left OPEN or HALF_OPEN by an earlier resilience demo rejects
 # most calls outright, which makes the concurrency demo appear broken when the
 # system is in fact behaving correctly.
 #
@@ -40,7 +40,7 @@ reset_stock() {
     -c "UPDATE t_inventory SET quantity=0 WHERE sku_code='iphone_14';" >/dev/null 2>&1
 }
 
-info "1/4  Checking every container is up"
+info "1/5  Checking every container is up"
 DOWN=$(docker compose ps --format '{{.Name}} {{.Status}}' | grep -cv 'Up')
 if [[ "$DOWN" -gt 0 ]]; then
   red "     $DOWN container(s) not running:"
@@ -50,12 +50,65 @@ if [[ "$DOWN" -gt 0 ]]; then
 fi
 green "     all containers up"
 
-info "2/4  Resetting stock"
+info "2/5  Verifying Eureka registrations"
+# A long-running instance can be evicted from the registry, and the Eureka client
+# does not always recover: it keeps renewing a lease the server has forgotten
+# ("Not Found (Renew)") because it cannot parse the 404 body. The service then
+# looks healthy while every call through the gateway returns 503. Restarting the
+# affected container re-registers it.
+EXPECTED="API-GATEWAY ORDER-SERVICE INVENTORY-SERVICE PRODUCT-SERVICE NOTIFICATION-SERVICE"
+registered() {
+  curl -s -u "${EUREKA_USERNAME:-eureka}:${EUREKA_PASSWORD:-password}" \
+    -H "Accept: application/json" http://localhost:8761/eureka/apps 2>/dev/null \
+    | python3 -c "
+import json,sys
+try:
+    apps=json.load(sys.stdin).get('applications',{}).get('application',[])
+    if isinstance(apps,dict): apps=[apps]
+    print(' '.join(sorted(a['name'] for a in apps)))
+except Exception:
+    print('')
+" 2>/dev/null
+}
+
+MISSING=""
+CURRENT="$(registered)"
+for svc in $EXPECTED; do
+  grep -qw "$svc" <<<"$CURRENT" || MISSING+="$(tr 'A-Z' 'a-z' <<<"$svc") "
+done
+
+if [[ -n "$MISSING" ]]; then
+  red "     missing from registry: $MISSING"
+  info "     restarting them"
+  # shellcheck disable=SC2086
+  docker compose restart $MISSING >/dev/null 2>&1
+  for _ in $(seq 1 30); do
+    sleep 4
+    CURRENT="$(registered)"
+    STILL=""
+    for svc in $EXPECTED; do
+      grep -qw "$svc" <<<"$CURRENT" || STILL+="$svc "
+    done
+    [[ -z "$STILL" ]] && break
+  done
+fi
+
+CURRENT="$(registered)"
+COUNT=$(wc -w <<<"$CURRENT" | tr -d '[:space:]')
+if [[ "$COUNT" -ge 5 ]]; then
+  green "     all 5 services registered"
+else
+  red   "     only $COUNT registered: $CURRENT"
+  red   "     try: docker compose restart discovery-server && sleep 60"
+  exit 1
+fi
+
+info "3/5  Resetting stock"
 reset_stock
 docker exec postgres-inventory psql -U ptechie -d inventory-service -t -A \
   -c "SELECT '     '||sku_code||' = '||quantity FROM t_inventory ORDER BY id;" 2>/dev/null
 
-info "3/4  Obtaining a token"
+info "4/5  Obtaining a token"
 TOKEN=$(curl -s -X POST "$KEYCLOAK/realms/$REALM/protocol/openid-connect/token" \
   -d 'grant_type=client_credentials' -d "client_id=$CLIENT_ID" -d "client_secret=$CLIENT_SECRET" \
   | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
@@ -65,7 +118,7 @@ if [[ -z "$TOKEN" ]]; then
 fi
 green "     token acquired (valid 30 minutes)"
 
-info "4/4  Closing the circuit breaker"
+info "5/5  Closing the circuit breaker"
 STATE=$(cb_state)
 for _ in $(seq 1 15); do
   [[ "$STATE" == "CLOSED" ]] && break
