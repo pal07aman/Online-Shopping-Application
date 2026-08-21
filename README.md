@@ -117,7 +117,7 @@ The defaults are intentionally weak and are committed on purpose. Nothing in thi
 | What | URL | Credentials |
 |---|---|---|
 | API Gateway | http://localhost:8181 | JWT bearer token |
-| Eureka dashboard | http://localhost:8761 | `eureka` / `password` |
+| Eureka dashboard | http://localhost:8761 | `eureka` / `password` (browser prompt) |
 | Keycloak admin | http://localhost:8080 | `admin` / `admin` |
 | Zipkin | http://localhost:9411 | — |
 | Prometheus | http://localhost:9090 | — |
@@ -140,6 +140,17 @@ TOKEN=$(curl -s -X POST \
   -d 'client_id=spring-cloud-client' \
   -d 'client_secret=SEcTLPFvtLLnZfSSNlIiFNJhSDPGXeSU' | jq -r .access_token)
 ```
+
+> **Eureka dashboard.** It is protected with HTTP Basic, so browse to `http://localhost:8761` and enter the credentials in the dialog. Do not put them in the URL (`http://eureka:password@localhost:8761`) — Chrome and Safari block or strip inline credentials.
+
+> **Grafana password.** `GF_SECURITY_ADMIN_PASSWORD` only seeds the password when Grafana initialises a *new* database. This repository ships a committed `grafana/grafana.db` and bind-mounts it, so the password stored in that file wins and the environment variable is ignored. If the login is rejected, reset it (this keeps the datasource and dashboard):
+>
+> ```bash
+> docker exec grafana grafana cli --homepath /usr/share/grafana \
+>   admin reset-admin-password password
+> ```
+>
+> `scripts/demo-reset.sh` checks this and repairs it automatically.
 
 > **Note on the `iss` claim.** Keycloak's public URL is pinned to `http://localhost:8080` (`KC_HOSTNAME_URL`) so tokens carry the same issuer whether requested from the host or from inside the Docker network. The gateway validates `iss` against that URL while fetching signing keys over the Docker network via `jwk-set-uri`. Changing one without the other will cause every request to fail with `401`.
 

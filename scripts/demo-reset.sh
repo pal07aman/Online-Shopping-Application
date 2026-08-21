@@ -40,7 +40,7 @@ reset_stock() {
     -c "UPDATE t_inventory SET quantity=0 WHERE sku_code='iphone_14';" >/dev/null 2>&1
 }
 
-info "1/5  Checking every container is up"
+info "1/6  Checking every container is up"
 DOWN=$(docker compose ps --format '{{.Name}} {{.Status}}' | grep -cv 'Up')
 if [[ "$DOWN" -gt 0 ]]; then
   red "     $DOWN container(s) not running:"
@@ -50,7 +50,7 @@ if [[ "$DOWN" -gt 0 ]]; then
 fi
 green "     all containers up"
 
-info "2/5  Verifying Eureka registrations"
+info "2/6  Verifying Eureka registrations"
 # A long-running instance can be evicted from the registry, and the Eureka client
 # does not always recover: it keeps renewing a lease the server has forgotten
 # ("Not Found (Renew)") because it cannot parse the 404 body. The service then
@@ -103,12 +103,32 @@ else
   exit 1
 fi
 
-info "3/5  Resetting stock"
+info "3/6  Resetting stock"
 reset_stock
 docker exec postgres-inventory psql -U ptechie -d inventory-service -t -A \
   -c "SELECT '     '||sku_code||' = '||quantity FROM t_inventory ORDER BY id;" 2>/dev/null
 
-info "4/5  Obtaining a token"
+info "4/6  Checking Grafana login"
+# GF_SECURITY_ADMIN_PASSWORD only seeds a *new* Grafana database. This repo
+# bind-mounts ./grafana, which ships a committed grafana.db, so the password
+# baked into that file wins and the environment variable is ignored.
+GRAFANA_CODE=$(curl -s -o /dev/null -w '%{http_code}' \
+  -u "${GRAFANA_USER:-admin}:${GRAFANA_PASSWORD:-password}" http://localhost:3000/api/user)
+if [[ "$GRAFANA_CODE" == "200" ]]; then
+  green "     grafana login OK"
+else
+  red "     grafana login failed ($GRAFANA_CODE) - resetting the admin password"
+  docker exec grafana grafana cli --homepath /usr/share/grafana \
+    admin reset-admin-password "${GRAFANA_PASSWORD:-password}" >/dev/null 2>&1 \
+    || docker exec grafana grafana-cli --homepath /usr/share/grafana \
+       admin reset-admin-password "${GRAFANA_PASSWORD:-password}" >/dev/null 2>&1
+  GRAFANA_CODE=$(curl -s -o /dev/null -w '%{http_code}' \
+    -u "${GRAFANA_USER:-admin}:${GRAFANA_PASSWORD:-password}" http://localhost:3000/api/user)
+  [[ "$GRAFANA_CODE" == "200" ]] && green "     grafana login fixed" \
+                                 || red "     grafana still failing ($GRAFANA_CODE)"
+fi
+
+info "5/6  Obtaining a token"
 TOKEN=$(curl -s -X POST "$KEYCLOAK/realms/$REALM/protocol/openid-connect/token" \
   -d 'grant_type=client_credentials' -d "client_id=$CLIENT_ID" -d "client_secret=$CLIENT_SECRET" \
   | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
@@ -118,7 +138,7 @@ if [[ -z "$TOKEN" ]]; then
 fi
 green "     token acquired (valid 30 minutes)"
 
-info "5/5  Closing the circuit breaker"
+info "6/6  Closing the circuit breaker"
 STATE=$(cb_state)
 for _ in $(seq 1 15); do
   [[ "$STATE" == "CLOSED" ]] && break
