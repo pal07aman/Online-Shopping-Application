@@ -229,8 +229,27 @@ The local profiles point at the ports Compose publishes: Postgres on **5431** (o
 ```bash
 mvn clean compile -DskipTests    # compile all modules
 mvn clean package -DskipTests    # build jars + Docker images via Jib
-mvn verify                       # run tests (product-service tests need Docker)
+mvn verify                       # run all tests
 ```
+
+### Tests
+
+| Layer | Where | Needs |
+|---|---|---|
+| Unit (Mockito) | `InventoryServiceTest`, `OrderServiceTest`, `OrderProcessorTest` | nothing — run in under a second |
+| Integration (Testcontainers + MockMvc) | `ProductServiceApplicationTests` | a Docker daemon |
+| Context smoke | `OrderServiceApplicationTests`, `InventoryServiceApplicationTests` | the Compose infrastructure running (Postgres, Eureka, Kafka) |
+| End to end | `scripts/smoke-test.sh` (38 assertions) | the full Compose stack |
+
+The unit tests pin down the business rules: all-or-nothing reservation, summing duplicate SKU lines, sorted lock order, idempotent replay, compensation (release) when persisting an order fails, and the fallback's split between `409` (out of stock) and `503` (outage). Behaviour that only exists at runtime — row locking under real concurrency, Resilience4j retries and the circuit breaker, Kafka delivery, trace propagation — is covered by `smoke-test.sh`.
+
+Run just the fast unit tests with:
+
+```bash
+mvn test -pl order-service,inventory-service -Dtest='*ServiceTest,*ProcessorTest' -Dsurefire.failIfNoSpecifiedTests=false
+```
+
+Testcontainers is pinned to **1.21.4**: earlier versions request Docker API 1.32, which Docker Engine 29+ rejects (`client version 1.32 is too old`).
 
 ### JDK note
 
@@ -267,7 +286,7 @@ Deliberate simplifications and work still outstanding:
 - **No authorization below the gateway.** The downstream services have no Spring Security, so anyone with network access to them bypasses JWT entirely. Compose also publishes every database port to the host.
 - **Credentials are committed in plaintext**, including the Keycloak client secret. Fine for local development; move them to environment variables or Docker secrets before deploying anywhere real.
 - **`mongo-data/` and `grafana/grafana.db` are still tracked in git** from earlier commits. They are now in `.gitignore`, but removing them from the index (`git rm -r --cached`) is a separate step.
-- **Test coverage is thin** — `product-service` has two Testcontainers-backed tests; `order-service` and `inventory-service` only have `contextLoads()` stubs, which require the full infrastructure to be running.
+- **No controller-level or repository-level tests for `order-service` / `inventory-service`.** Their business logic is unit tested, and the HTTP and database behaviour is covered end to end by `smoke-test.sh`, but there are no `@WebMvcTest` slices or Testcontainers-backed Postgres tests, and their `contextLoads()` tests still need the Compose infrastructure running.
 
 ---
 

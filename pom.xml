@@ -33,8 +33,15 @@
 		<!-- Container image architecture. Override with -Djib.platform.architecture=amd64
 		     when building images for an x86 host or registry. -->
 		<jib.platform.architecture>arm64</jib.platform.architecture>
+		<!-- Spring Boot 3.0.5 manages Surefire 2.22.2, which intermittently fails to
+		     load the JUnit Platform launcher when several modules test in one reactor
+		     (NoClassDefFoundError: org/junit/platform/launcher/core/LauncherFactory). -->
+		<maven-surefire-plugin.version>3.2.5</maven-surefire-plugin.version>
 		<spring-cloud.version>2022.0.1</spring-cloud.version>
-		<testcontainers.version>1.17.6</testcontainers.version>
+		<!-- 1.21.4 is the first 1.x release that works with Docker Engine 29+, which
+		     rejects the API version (1.32) older Testcontainers clients request
+		     ("client version 1.32 is too old. Minimum supported API version is 1.40"). -->
+		<testcontainers.version>1.21.4</testcontainers.version>
 	</properties>
 	<dependencies>
 		<dependency>
@@ -55,7 +62,7 @@
 			<dependency>
 				<groupId>org.testcontainers</groupId>
 				<artifactId>testcontainers-bom</artifactId>
-				<version>1.18.0</version>
+				<version>${testcontainers.version}</version>
 				<type>pom</type>
 				<scope>import</scope>
 			</dependency>
